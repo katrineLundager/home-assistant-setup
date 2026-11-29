@@ -536,6 +536,12 @@ in
       # like the upstream blueprint from erlendsellie referenced in #539.
       # The template cannot detect the midnight freeze (stale attributes
       # look valid), so a 00:05 reload covers it unconditionally.
+      # The template also cannot catch the boot case: if the sensor is
+      # already unavailable when HA starts, the template never makes a
+      # false->true transition, so it never fires. A homeassistant_started
+      # event trigger covers reboots: wait for the network/DNS to settle,
+      # reload once, then retry every 2 minutes while the sensor is still
+      # unavailable (up to 10 retries).
       automation = [
         {
           alias = "Reload Nordpool when broken";
@@ -545,6 +551,7 @@ in
           triggers = [
             {
               trigger = "template";
+              id = "broken";
               value_template = ''
                 {% set entity = 'sensor.nordpool_kwh_dk1_dkk_3_10_0' %}
                 {% set broken = states(entity) in ('unknown', 'unavailable') %}
@@ -554,12 +561,45 @@ in
               '';
               for = "00:01:00";
             }
-            { trigger = "time"; at = "00:05:00"; }
+            {
+              trigger = "time";
+              id = "midnight";
+              at = "00:05:00";
+            }
+            {
+              trigger = "event";
+              id = "boot";
+              event_type = "homeassistant_started";
+            }
           ];
           actions = [
+            # After a reboot the network may not be up yet; give DNS a
+            # moment before the first reload attempt.
+            {
+              "if" = "{{ trigger.id == 'boot' }}";
+              "then" = [ { delay = "00:02:00"; } ];
+            }
+            # Reload once unconditionally (covers the midnight freeze and
+            # the missing-tomorrow case, where the entity state looks fine).
             {
               action = "homeassistant.reload_config_entry";
               target.entity_id = "sensor.nordpool_kwh_dk1_dkk_3_10_0";
+            }
+            # If the sensor is still unavailable (e.g. DNS came up after
+            # HA did), keep retrying the reload every 2 minutes.
+            {
+              repeat = {
+                while = ''
+                  {{ states('sensor.nordpool_kwh_dk1_dkk_3_10_0') in ('unknown', 'unavailable') and repeat.index < 10 }}
+                '';
+                sequence = [
+                  { delay = "00:02:00"; }
+                  {
+                    action = "homeassistant.reload_config_entry";
+                    target.entity_id = "sensor.nordpool_kwh_dk1_dkk_3_10_0";
+                  }
+                ];
+              };
             }
           ];
         }
