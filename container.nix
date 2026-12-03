@@ -29,7 +29,10 @@ in
   # its sensor stays "unavailable" until a restart. The container shares
   # the host network stack, but resolv.conf generation is per-container.
   # Same router DNS as the host, with a public resolver as fallback.
-  networking.nameservers = [ "192.168.1.1" "9.9.9.9" ];
+  networking.nameservers = [
+    "192.168.1.1"
+    "9.9.9.9"
+  ];
 
   time.timeZone = "Europe/Copenhagen";
 
@@ -363,40 +366,49 @@ in
             name = "ClickHouse Hourly Money";
             command = ''
               TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" 
-              --query "
-              SELECT formatDateTime(t1.hour, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS hour, -(t1.consumption * t2.price) AS cost, 
-              ifNull(t3.e, 0) * t2.price AS earning, 
-              sum(-(t1.consumption * t2.price) + ifNull(t3.e, 0) * t2.price) 
-                OVER (ORDER BY t1.hour ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance 
-              FROM (
-                SELECT toStartOfHour(last_updated) AS hour, 
-                  argMax(state_float, last_updated) AS consumption 
-                  FROM homeassistant.states 
-                  WHERE entity_id = 'sensor.clickhouse_hourly_consumption_from_nrgi' 
-                  AND state_float IS NOT NULL GROUP BY hour) 
-                t1 INNER JOIN (
-                  SELECT toStartOfHour(last_updated) AS hour, 
-                    avg(state_float) AS price 
-                    FROM homeassistant.states 
-                    WHERE entity_id = 'sensor.nordpool_kwh_dk1_dkk_3_10_0' 
-                    AND state_float IS NOT NULL 
-                    GROUP BY hour) 
-                t2 ON t1.hour = t2.hour 
-                LEFT JOIN (SELECT 
-                  hour, sum(w * dt) / 3600000 AS e 
-                  FROM (
-                    SELECT toStartOfHour(last_updated) AS hour, 
-                    state_float AS w, 
-                    greatest(dateDiff('second', last_updated, leadInFrame(last_updated) 
-                      OVER (PARTITION BY toStartOfHour(last_updated) 
-                      ORDER BY last_updated ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING))
-                    , 0) AS dt 
-                    FROM homeassistant.states 
-                    WHERE entity_id = 'sensor.solarnet_power_grid_export' 
-                    AND state_float IS NOT NULL) 
-                  WHERE dt <= 300 GROUP BY hour) t3 
-                  ON t1.hour = t3.hour 
-                  ORDER BY hour FORMAT JSONColumns"
+                            --query "
+                  SELECT
+                      formatDateTime(t1.hour, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS hour,
+                      -(t1.consumption * t2.price) AS cost,
+                      ifNull(t3.e, 0) * t2.price AS earning,
+                      sum((-(t1.consumption * t2.price)) + (ifNull(t3.e, 0) * t2.price)) OVER (ORDER BY t1.hour ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance
+                  FROM
+                  (
+                      SELECT
+                          toStartOfHour(last_updated) AS hour,
+                          argMax(state_float, last_updated) AS consumption
+                      FROM homeassistant.states
+                      WHERE (entity_id = 'sensor.clickhouse_hourly_consumption_from_nrgi') AND (state_float IS NOT NULL)
+                      GROUP BY hour
+                  ) AS t1
+                  INNER JOIN
+                  (
+                      SELECT
+                          toStartOfHour(last_updated) AS hour,
+                          avg(state_float) AS price
+                      FROM homeassistant.states
+                      WHERE (entity_id = 'sensor.nordpool_kwh_dk1_dkk_3_10_0') AND (state_float IS NOT NULL)
+                      GROUP BY hour
+                  ) AS t2 ON t1.hour = t2.hour
+                  LEFT JOIN
+                  (
+                      SELECT
+                          hour,
+                          sum(w * dt) / 3600000 AS e
+                      FROM
+                      (
+                          SELECT
+                              toStartOfHour(last_updated) AS hour,
+                              state_float AS w,
+                              greatest(dateDiff('second', last_updated, leadInFrame(last_updated) OVER (PARTITION BY toStartOfHour(last_updated) ORDER BY last_updated ASC ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)), 0) AS dt
+                          FROM homeassistant.states
+                          WHERE (entity_id = 'sensor.solarnet_power_grid_export') AND (state_float IS NOT NULL)
+                      )
+                      WHERE dt <= 300
+                      GROUP BY hour
+                  ) AS t3 ON t1.hour = t3.hour
+                  ORDER BY hour ASC
+                  FORMAT JSONColumns
             '';
             value_template = "{{ value_json.balance | default([]) | last | default(0) | round(2) }}";
             unit_of_measurement = "DKK";
@@ -409,6 +421,72 @@ in
             # Money moves only when consumption/export or the 15-min price
             # slot changes; 5 min matches the other hourly sensors.
             scan_interval = 5;
+          };
+        }
+        {
+          sensor = {
+            # -> sensor.clickhouse_daily_savings_from_solar
+            # Money saved by solar + battery, per day and cumulative:
+            #   saved     = (consumption_kWh - grid_import_kWh) * avg spot
+            #               price, summed per day — the difference between
+            #               what all consumption would have cost at grid
+            #               price and what the grid import actually cost
+            #               (self-consumed energy bought at 0 DKK).
+            #   cumulative = running total of saved over all days.
+            # Consumption: argMax of the hourly consumption sensor's state
+            # per hour (running hour total, converges to the full hour).
+            # Grid import: solarnet_power_grid_import is an instantaneous
+            # power (W), integrated with the same staircase integral as
+            # the other power sensors. Price: avg nordpool state_float per
+            # hour. INNER JOIN on price drops hours without a price;
+            # ifNull(t2.imp, 0) makes no-import hours count as fully saved.
+            name = "ClickHouse Daily Savings From Solar";
+            command = ''
+              TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" 
+              --query "
+              SELECT formatDateTime(c.day, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS day, c.saved, 
+              sum(c.saved) OVER (ORDER BY c.day ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative 
+              FROM (
+                SELECT toStartOfDay(t1.hour) AS day, 
+                sum((t1.consumption - ifNull(t2.imp, 0)) * t3.price) AS saved 
+                FROM (
+                  SELECT toStartOfHour(last_updated) AS hour, 
+                  argMax(state_float, last_updated) AS consumption 
+                  FROM homeassistant.states 
+                  WHERE entity_id = 'sensor.clickhouse_hourly_consumption_from_nrgi' 
+                  AND state_float IS NOT NULL GROUP BY hour) t1 
+                INNER JOIN (
+                  SELECT toStartOfHour(last_updated) AS hour, 
+                  avg(state_float) AS price 
+                  FROM homeassistant.states 
+                  WHERE entity_id = 'sensor.nordpool_kwh_dk1_dkk_3_10_0' 
+                  AND state_float IS NOT NULL GROUP BY hour) t3 
+                ON t1.hour = t3.hour 
+                LEFT JOIN (
+                  SELECT hour, sum(w * dt) / 3600000 AS imp 
+                  FROM (
+                    SELECT toStartOfHour(last_updated) AS hour, 
+                    state_float AS w, 
+                    greatest(dateDiff('second', last_updated, leadInFrame(last_updated) 
+                    OVER (PARTITION BY toStartOfHour(last_updated) 
+                    ORDER BY last_updated ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)), 0) AS dt 
+                    FROM homeassistant.states 
+                    WHERE entity_id = 'sensor.solarnet_power_grid_import' 
+                    AND state_float IS NOT NULL) 
+                  WHERE dt <= 300 GROUP BY hour) t2 
+                ON t1.hour = t2.hour 
+                GROUP BY day) c 
+              ORDER BY day FORMAT JSONColumns"
+            '';
+            value_template = "{{ value_json.cumulative | default([]) | last | default(0) | round(2) }}";
+            unit_of_measurement = "DKK";
+            json_attributes = [
+              "day"
+              "saved"
+              "cumulative"
+            ];
+            # Daily aggregate; 5 min of polling buys nothing.
+            scan_interval = 300;
           };
         }
         {

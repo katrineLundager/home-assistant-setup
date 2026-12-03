@@ -1214,4 +1214,62 @@ views:
               show:
                 in_brush: true
 
+        - type: custom:apexcharts-card
+          grid_options:
+            columns: full
+            rows: auto
+          apex_config:
+            chart:
+              height: 350px
+          header:
+            show: true
+            title: Solar + battery savings vs 200,000 DKK goal
+          graph_span: 365d
+          now:
+            show: true
+            label: Now
+          hours_12: false
+          yaxis:
+            - id: dkk
+              min: 0
+              apex_config:
+                title:
+                  show: true
+                  text: Savings /DKK
+            - id: goal
+              opposite: true
+              min: 0
+              max: 100
+              apex_config:
+                title:
+                  show: true
+                  text: '% of 200,000 DKK goal'
+          series:
+            - entity: sensor.clickhouse_daily_savings_from_solar
+              extend_to: false
+              type: area
+              yaxis_id: dkk
+              color: "#00bfa5"
+              name: Cumulative savings (DKK)
+              data_generator: |
+                const days = entity.attributes.day || [];
+                const vals = entity.attributes.cumulative || [];
+                return days.map((d, i) => [
+                  new Date(d).getTime(),
+                  Number(vals[i])
+                ])
+            - entity: sensor.clickhouse_daily_savings_from_solar
+              extend_to: false
+              type: line
+              yaxis_id: goal
+              color: "#ff9800"
+              name: "% of goal"
+              data_generator: |
+                const days = entity.attributes.day || [];
+                const vals = entity.attributes.cumulative || [];
+                return days.map((d, i) => [
+                  new Date(d).getTime(),
+                  Number(vals[i]) / 2000
+                ])
+
 
