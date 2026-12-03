@@ -357,9 +357,19 @@ in
             # but hourly; all are instantaneous powers (W) sampled
             # event-driven, integrated with the staircase integral
             # (watts x seconds to next sample / 3.6e6, dt capped at 300 s).
+            # Spot price is adjusted with the per-kWh charges from the
+            # NRGi opgørelse (Oct 2026): import carries nettarif +
+            # elafgift + systemtarif + transmissionsnettarif = 0.44467
+            # kr/kWh, export carries a 0.04 kr/kWh trading fee.
             name = "ClickHouse Hourly Money";
             command = ''
               TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" --query "
+              WITH
+                  -- nettarif 0.29092 + reduceret elafgift 0.01000
+                  -- + systemtarif 0.09000 + transmissionsnettarif 0.05375
+                  0.44467 AS import_tax,
+                  -- trading fee per exported kWh
+                  0.04 AS export_fee
               SELECT
                   formatDateTime(h.hour, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS hour,
                   h.would_have_paid,
@@ -369,12 +379,12 @@ in
                       OVER (ORDER BY h.hour ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance
               FROM
               (
-                  -- hourly legs: spot price x kWh for load, import and export
+                  -- hourly legs: (price +/- charges) x kWh per hour
                   SELECT
                       p.hour AS hour,
-                      p.price * ifNull(l.load, 0) AS would_have_paid,
-                      p.price * ifNull(i.imp, 0) AS grid_cost,
-                      p.price * ifNull(x.exp, 0) AS grid_earning
+                      (p.price + import_tax) * ifNull(l.load, 0) AS would_have_paid,
+                      (p.price + import_tax) * ifNull(i.imp, 0) AS grid_cost,
+                      (p.price - export_fee) * ifNull(x.exp, 0) AS grid_earning
                   FROM
                   (
                       -- avg spot price per hour (15-min nordpool slots)
@@ -473,10 +483,19 @@ in
             #   balance         = running sum of (cost + earning) per day
             # Same solarnet legs (load, import, export), staircase-integrated
             # per hour (W x seconds / 3.6e6, dt capped at 300 s) and summed
-            # into days.
+            # into days. Spot price adjusted with the per-kWh charges from
+            # the NRGi opgørelse (Oct 2026): import carries nettarif +
+            # elafgift + systemtarif + transmissionsnettarif = 0.44467
+            # kr/kWh, export carries a 0.04 kr/kWh trading fee.
             name = "ClickHouse Daily Money";
             command = ''
               TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" --query "
+              WITH
+                  -- nettarif 0.29092 + reduceret elafgift 0.01000
+                  -- + systemtarif 0.09000 + transmissionsnettarif 0.05375
+                  0.44467 AS import_tax,
+                  -- trading fee per exported kWh
+                  0.04 AS export_fee
               SELECT
                   formatDateTime(d.day, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS day,
                   d.would_have_paid,
@@ -486,12 +505,12 @@ in
                       OVER (ORDER BY d.day ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance
               FROM
               (
-                  -- daily legs: spot price x kWh for load, import and export
+                  -- daily legs: (price +/- charges) x kWh per day
                   SELECT
                       toStartOfDay(p.hour) AS day,
-                      sum(p.price * ifNull(l.load, 0)) AS would_have_paid,
-                      sum(p.price * ifNull(i.imp, 0)) AS grid_cost,
-                      sum(p.price * ifNull(x.exp, 0)) AS grid_earning
+                      sum((p.price + import_tax) * ifNull(l.load, 0)) AS would_have_paid,
+                      sum((p.price + import_tax) * ifNull(i.imp, 0)) AS grid_cost,
+                      sum((p.price - export_fee) * ifNull(x.exp, 0)) AS grid_earning
                   FROM
                   (
                       -- avg spot price per hour (15-min nordpool slots)
@@ -592,11 +611,23 @@ in
             # All three energy legs are instantaneous powers (W) sampled
             # event-driven, integrated with the same staircase integral
             # (watts x seconds to next sample / 3.6e6, dt capped at 300 s).
+            # Spot price adjusted with the per-kWh charges from the NRGi
+            # opgørelse (Oct 2026): import carries nettarif + elafgift +
+            # systemtarif + transmissionsnettarif = 0.44467 kr/kWh, export
+            # carries a 0.04 kr/kWh trading fee. Without solar all load
+            # would be imported, so would_have_paid carries the import
+            # charges too.
             # The legs are exposed as attributes so the math can be audited
             # from the dashboard (Developer Tools -> States).
             name = "ClickHouse Daily Savings From Solar";
             command = ''
               TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" --query "
+              WITH
+                  -- nettarif 0.29092 + reduceret elafgift 0.01000
+                  -- + systemtarif 0.09000 + transmissionsnettarif 0.05375
+                  0.44467 AS import_tax,
+                  -- trading fee per exported kWh
+                  0.04 AS export_fee
               SELECT
                   formatDateTime(c.day, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS day,
                   c.would_have_paid,
@@ -607,12 +638,12 @@ in
                       OVER (ORDER BY c.day ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative
               FROM
               (
-                  -- daily legs: spot price x kWh for load, import and export
+                  -- daily legs: (price +/- charges) x kWh per day
                   SELECT
                       toStartOfDay(p.hour) AS day,
-                      sum(p.price * ifNull(l.load, 0))  AS would_have_paid,
-                      sum(p.price * ifNull(i.imp, 0))    AS grid_cost,
-                      sum(p.price * ifNull(x.exp, 0))    AS grid_earning
+                      sum((p.price + import_tax) * ifNull(l.load, 0)) AS would_have_paid,
+                      sum((p.price + import_tax) * ifNull(i.imp, 0))   AS grid_cost,
+                      sum((p.price - export_fee) * ifNull(x.exp, 0))   AS grid_earning
                   FROM
                   (
                       -- avg spot price per hour (15-min nordpool slots)
