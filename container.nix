@@ -365,8 +365,7 @@ in
             # LEFT JOIN to NULL and must contribute 0 earning, not NULL.
             name = "ClickHouse Hourly Money";
             command = ''
-              TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" 
-                            --query "
+              TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" --query "
                   SELECT
                       formatDateTime(t1.hour, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS hour,
                       -(t1.consumption * t2.price) AS cost,
@@ -442,8 +441,7 @@ in
             # ifNull(t2.imp, 0) makes no-import hours count as fully saved.
             name = "ClickHouse Daily Savings From Solar";
             command = ''
-              TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" 
-              --query "
+              TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" --query "
               SELECT formatDateTime(c.day, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS day, c.saved, 
               sum(c.saved) OVER (ORDER BY c.day ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS cumulative 
               FROM (
