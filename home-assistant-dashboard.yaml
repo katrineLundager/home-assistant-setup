@@ -188,6 +188,19 @@ views:
               - entity: sensor.clickhouse_hourly_money
                 extend_to: false
                 yaxis_id: money
+                type: column
+                color: "#9c27b0"
+                name: Would have paid (load x price)
+                data_generator: |
+                  const hours = entity.attributes.hour || [];
+                  const vals = entity.attributes.would_have_paid || [];
+                  return hours.map((h, i) => [
+                    new Date(h).getTime(),
+                    Number(vals[i])
+                  ])
+              - entity: sensor.clickhouse_hourly_money
+                extend_to: false
+                yaxis_id: money
                 type: line
                 color: "#3f51b5"
                 name: Balance
