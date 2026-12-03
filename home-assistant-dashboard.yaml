@@ -147,7 +147,7 @@ views:
               title: Money spent vs earned
               show_states: true
               colorize_states: true
-            graph_span: 7d
+            graph_span: 31d
             now:
               show: true
               label: Now
@@ -181,6 +181,19 @@ views:
                 data_generator: |
                   const hours = entity.attributes.hour || [];
                   const vals = entity.attributes.earning || [];
+                  return hours.map((h, i) => [
+                    new Date(h).getTime(),
+                    Number(vals[i])
+                  ])
+              - entity: sensor.clickhouse_hourly_money
+                extend_to: false
+                yaxis_id: money
+                type: line
+                color: "#3f51b5"
+                name: Balance
+                data_generator: |
+                  const hours = entity.attributes.hour || [];
+                  const vals = entity.attributes.balance || [];
                   return hours.map((h, i) => [
                     new Date(h).getTime(),
                     Number(vals[i])
