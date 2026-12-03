@@ -465,6 +465,122 @@ in
         }
         {
           sensor = {
+            # -> sensor.clickhouse_daily_money
+            # The Hourly Money sensor's legs aggregated to whole days:
+            #   would_have_paid = household_load_kWh * avg spot price
+            #   cost            = -(grid_import_kWh * avg spot price)
+            #   earning         = grid_export_kWh * avg spot price
+            #   balance         = running sum of (cost + earning) per day
+            # Same solarnet legs (load, import, export), staircase-integrated
+            # per hour (W x seconds / 3.6e6, dt capped at 300 s) and summed
+            # into days.
+            name = "ClickHouse Daily Money";
+            command = ''
+              TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" --query "
+              SELECT
+                  formatDateTime(d.day, '%Y-%m-%dT%H:00:00', 'Europe/Copenhagen') AS day,
+                  d.would_have_paid,
+                  -(d.grid_cost) AS cost,
+                  d.grid_earning AS earning,
+                  sum(-(d.grid_cost) + d.grid_earning)
+                      OVER (ORDER BY d.day ASC ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS balance
+              FROM
+              (
+                  -- daily legs: spot price x kWh for load, import and export
+                  SELECT
+                      toStartOfDay(p.hour) AS day,
+                      sum(p.price * ifNull(l.load, 0)) AS would_have_paid,
+                      sum(p.price * ifNull(i.imp, 0)) AS grid_cost,
+                      sum(p.price * ifNull(x.exp, 0)) AS grid_earning
+                  FROM
+                  (
+                      -- avg spot price per hour (15-min nordpool slots)
+                      SELECT toStartOfHour(last_updated) AS hour, avg(state_float) AS price
+                      FROM homeassistant.states
+                      WHERE entity_id = 'sensor.nordpool_kwh_dk1_dkk_3_10_0'
+                        AND state_float IS NOT NULL
+                      GROUP BY hour
+                  ) AS p
+                  LEFT JOIN
+                  (
+                      -- household consumption kWh per hour (load power W)
+                      SELECT hour, sum(w * dt) / 3600000 AS load
+                      FROM
+                      (
+                          SELECT
+                              toStartOfHour(last_updated) AS hour,
+                              state_float AS w,
+                              greatest(dateDiff('second', last_updated, leadInFrame(last_updated)
+                                  OVER (PARTITION BY toStartOfHour(last_updated)
+                                        ORDER BY last_updated ASC ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)), 0) AS dt
+                          FROM homeassistant.states
+                          WHERE entity_id = 'sensor.solarnet_power_load_consumed'
+                            AND state_float IS NOT NULL
+                      )
+                      WHERE dt <= 300
+                      GROUP BY hour
+                  ) AS l ON p.hour = l.hour
+                  LEFT JOIN
+                  (
+                      -- grid import kWh per hour (import power W)
+                      SELECT hour, sum(w * dt) / 3600000 AS imp
+                      FROM
+                      (
+                          SELECT
+                              toStartOfHour(last_updated) AS hour,
+                              state_float AS w,
+                              greatest(dateDiff('second', last_updated, leadInFrame(last_updated)
+                                  OVER (PARTITION BY toStartOfHour(last_updated)
+                                        ORDER BY last_updated ASC ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)), 0) AS dt
+                          FROM homeassistant.states
+                          WHERE entity_id = 'sensor.solarnet_power_grid_import'
+                            AND state_float IS NOT NULL
+                      )
+                      WHERE dt <= 300
+                      GROUP BY hour
+                  ) AS i ON p.hour = i.hour
+                  LEFT JOIN
+                  (
+                      -- grid export kWh per hour (export power W)
+                      SELECT hour, sum(w * dt) / 3600000 AS exp
+                      FROM
+                      (
+                          SELECT
+                              toStartOfHour(last_updated) AS hour,
+                              state_float AS w,
+                              greatest(dateDiff('second', last_updated, leadInFrame(last_updated)
+                                  OVER (PARTITION BY toStartOfHour(last_updated)
+                                        ORDER BY last_updated ASC ROWS BETWEEN CURRENT ROW AND 1 FOLLOWING)), 0) AS dt
+                          FROM homeassistant.states
+                          WHERE entity_id = 'sensor.solarnet_power_grid_export'
+                            AND state_float IS NOT NULL
+                      )
+                      WHERE dt <= 300
+                      GROUP BY hour
+                  ) AS x ON p.hour = x.hour
+                  GROUP BY day
+              ) AS d
+              ORDER BY day ASC
+              FORMAT JSONColumns"
+            '';
+            value_template = "{{ value_json.balance | default([]) | last | default(0) | round(2) }}";
+            unit_of_measurement = "DKK";
+            # The join scans the full history of three entities, which can
+            # exceed HA's default 15 s command_timeout.
+            command_timeout = 120;
+            json_attributes = [
+              "day"
+              "would_have_paid"
+              "cost"
+              "earning"
+              "balance"
+            ];
+            # Daily aggregate; 5 min of polling buys nothing.
+            scan_interval = 300;
+          };
+        }
+        {
+          sensor = {
             # -> sensor.clickhouse_daily_savings_from_solar
             # Money saved by solar + battery, per day and cumulative:
             #   would_have_paid = household_load_kWh * avg spot price

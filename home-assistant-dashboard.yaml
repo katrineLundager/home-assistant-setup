@@ -132,6 +132,7 @@ views:
                   return [...historical];
                 show:
                   in_brush: true
+
       - type: grid
         column_span: 4
         cards:
@@ -147,7 +148,7 @@ views:
               title: Money spent vs earned
               show_states: true
               colorize_states: true
-            graph_span: 31d
+            graph_span: 7d
             now:
               show: true
               label: Now
@@ -185,32 +186,61 @@ views:
                     new Date(h).getTime(),
                     Number(vals[i])
                   ])
-              - entity: sensor.clickhouse_hourly_money
+
+      - type: grid
+        column_span: 4
+        cards:
+          - type: custom:apexcharts-card
+            grid_options:
+              columns: full
+              rows: auto
+            apex_config:
+              chart:
+                height: 350px
+            header:
+              show: true
+              title: Daily money spent vs earned
+              show_states: true
+              colorize_states: true
+            graph_span: 31d
+            now:
+              show: true
+              label: Now
+            hours_12: false
+            yaxis:
+              - id: money
+                apex_config:
+                  title:
+                    show: true
+                    text: DKK
+            series:
+              - entity: sensor.clickhouse_daily_money
                 extend_to: false
                 yaxis_id: money
                 type: column
-                color: "#9c27b0"
-                name: Would have paid (load x price)
+                color: "#fa4042"
+                name: Spent (grid import x price)
                 data_generator: |
-                  const hours = entity.attributes.hour || [];
-                  const vals = entity.attributes.would_have_paid || [];
-                  return hours.map((h, i) => [
-                    new Date(h).getTime(),
+                  const days = entity.attributes.day || [];
+                  const vals = entity.attributes.cost || [];
+                  return days.map((d, i) => [
+                    new Date(d).getTime(),
                     Number(vals[i])
                   ])
-              - entity: sensor.clickhouse_hourly_money
+              - entity: sensor.clickhouse_daily_money
                 extend_to: false
                 yaxis_id: money
-                type: line
-                color: "#3f51b5"
-                name: Balance
+                type: column
+                color: "#00bfa5"
+                name: Earned (export x price)
                 data_generator: |
-                  const hours = entity.attributes.hour || [];
-                  const vals = entity.attributes.balance || [];
-                  return hours.map((h, i) => [
-                    new Date(h).getTime(),
+                  const days = entity.attributes.day || [];
+                  const vals = entity.attributes.earning || [];
+                  return days.map((d, i) => [
+                    new Date(d).getTime(),
                     Number(vals[i])
                   ])
+
       - type: grid
         column_span: 4
         cards:
