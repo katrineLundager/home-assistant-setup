@@ -1272,6 +1272,11 @@ views:
             show: true
             label: Now
           hours_12: false
+          experimental:
+            brush: true
+          brush:
+            selection_span: 24h
+ 
           yaxis:
             - id: dkk
               min: 0
@@ -1314,5 +1319,7 @@ views:
                   new Date(d).getTime(),
                   Number(vals[i]) / 2000
                 ])
+              show:
+                in_brush: true
 
 
