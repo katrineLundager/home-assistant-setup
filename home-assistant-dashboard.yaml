@@ -1287,7 +1287,6 @@ views:
             - id: goal
               opposite: true
               min: 0
-              max: 100
               apex_config:
                 title:
                   show: true
