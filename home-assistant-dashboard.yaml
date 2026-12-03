@@ -144,6 +144,59 @@ views:
                 height: 350px
             header:
               show: true
+              title: Money spent vs earned
+              show_states: true
+              colorize_states: true
+            graph_span: 7d
+            now:
+              show: true
+              label: Now
+            hours_12: false
+            yaxis:
+              - id: money
+                apex_config:
+                  title:
+                    show: true
+                    text: DKK
+            series:
+              - entity: sensor.clickhouse_hourly_money
+                extend_to: false
+                yaxis_id: money
+                type: column
+                color: "#fa4042"
+                name: Spent (consumption x price)
+                data_generator: |
+                  const hours = entity.attributes.hour || [];
+                  const vals = entity.attributes.cost || [];
+                  return hours.map((h, i) => [
+                    new Date(h).getTime(),
+                    Number(vals[i])
+                  ])
+              - entity: sensor.clickhouse_hourly_money
+                extend_to: false
+                yaxis_id: money
+                type: column
+                color: "#00bfa5"
+                name: Earned (export x price)
+                data_generator: |
+                  const hours = entity.attributes.hour || [];
+                  const vals = entity.attributes.earning || [];
+                  return hours.map((h, i) => [
+                    new Date(h).getTime(),
+                    Number(vals[i])
+                  ])
+      - type: grid
+        column_span: 4
+        cards:
+          - type: custom:apexcharts-card
+            grid_options:
+              columns: full
+              rows: auto
+            apex_config:
+              chart:
+                height: 350px
+            header:
+              show: true
               title: Electricity consumption
               show_states: true
               colorize_states: true
