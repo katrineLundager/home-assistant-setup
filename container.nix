@@ -305,7 +305,11 @@ in
             command = ''
               TZ=Europe/Copenhagen ${pkgs.clickhouse}/bin/clickhouse-client --host 192.168.1.194 --port 9000 --user reader --password "$(cat /run/ha-reader-password)" --query "SELECT state_float AS price, JSONExtractRaw(attributes, 'raw_today') AS raw_today, JSONExtractRaw(attributes, 'raw_tomorrow') AS raw_tomorrow, JSONExtractRaw(attributes, 'today') AS today, JSONExtractRaw(attributes, 'tomorrow') AS tomorrow FROM homeassistant.states WHERE entity_id = 'sensor.nordpool_kwh_dk1_dkk_3_10_0' AND state_float IS NOT NULL AND last_updated <= now() ORDER BY last_updated DESC LIMIT 1 FORMAT JSONColumns"
             '';
-            value_template = "{{ value_json.price | default(0) }}";
+            # JSONColumns returns each column as an array, so take the last
+            # (only) element — same as the other command_line sensors. Without
+            # `| last` the state becomes a non-numeric string like "[2.663]"
+            # and HA's numeric validation rejects it (ValueError every scan).
+            value_template = "{{ value_json.price | default([]) | last | default(0) }}";
             unit_of_measurement = "DKK/kWh";
             json_attributes = [
               "raw_today"
@@ -958,9 +962,15 @@ in
               at = "00:05:00";
             }
             {
-              trigger = "event";
+              # NOTE: an event trigger on homeassistant_started does NOT work
+              # on current HA — the event fires before the automation platform
+              # has armed its listener (known regression, home-assistant/core
+              # #124594), so the automation silently never runs at boot. The
+              # dedicated homeassistant trigger with event "start" is the
+              # documented replacement and fires reliably.
+              trigger = "homeassistant";
               id = "boot";
-              event_type = "homeassistant_started";
+              event = "start";
             }
           ];
           actions = [
@@ -977,11 +987,14 @@ in
               target.entity_id = "sensor.nordpool_kwh_dk1_dkk_3_10_0";
             }
             # If the sensor is still unavailable (e.g. DNS came up after
-            # HA did), keep retrying the reload every 2 minutes.
+            # HA did), keep retrying the reload every 2 minutes. 30 retries
+            # x 2 min = one hour of coverage: WiFi/DNS can take tens of
+            # minutes to come up on a laptop boot, which 10 retries only
+            # barely covered.
             {
               repeat = {
                 while = ''
-                  {{ states('sensor.nordpool_kwh_dk1_dkk_3_10_0') in ('unknown', 'unavailable') and repeat.index < 10 }}
+                  {{ states('sensor.nordpool_kwh_dk1_dkk_3_10_0') in ('unknown', 'unavailable') and repeat.index < 30 }}
                 '';
                 sequence = [
                   { delay = "00:02:00"; }
