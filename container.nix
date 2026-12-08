@@ -23,16 +23,25 @@ in
 
   networking.firewall.allowedTCPPorts = [ 8123 ];
 
-  # Without this the container generates an empty /etc/resolv.conf (no
-  # nameserver lines), so every DNS lookup inside it fails — e.g. the
-  # nordpool integration dies with ClientConnectorDNSError at boot and
-  # its sensor stays "unavailable" until a restart. The container shares
-  # the host network stack, but resolv.conf generation is per-container.
-  # Same router DNS as the host, with a public resolver as fallback.
-  networking.nameservers = [
-    "192.168.1.1"
-    "9.9.9.9"
-  ];
+  # DNS fix, take two. networking.nameservers alone does NOT work here:
+  # NixOS submits those nameservers to resolvconf via
+  # network-local-commands.service, which carries
+  # ConditionCapability=CAP_NET_ADMIN and therefore never runs inside an
+  # nspawn container. resolvconf.service then regenerates /etc/resolv.conf
+  # from zero interface records — wiping the working host resolv.conf that
+  # the nixos-container start script had copied in — leaving a file with no
+  # nameserver lines at all. Every DNS lookup in the container then fails
+  # (the nordpool integration dies with ClientConnectorDNSError and its
+  # sensor stays "unavailable" forever; everything else here talks to raw
+  # IPs, which is why only nordpool broke). So: don't let resolvconf manage
+  # the file, and provide a static one instead. Same router DNS as the
+  # host, with a public resolver as fallback.
+  networking.resolvconf.enable = false;
+  environment.etc."resolv.conf".text = ''
+    nameserver 192.168.1.1
+    nameserver 9.9.9.9
+    options edns0
+  '';
 
   time.timeZone = "Europe/Copenhagen";
 
