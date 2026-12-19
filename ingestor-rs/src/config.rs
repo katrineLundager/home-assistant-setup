@@ -1,35 +1,30 @@
 use config::{self, ConfigError};
 use secrecy::SecretString;
 use serde::Deserialize;
-use std::{
-    collections::{HashMap, HashSet},
-    path::PathBuf,
-};
+use std::{collections::HashSet, path::PathBuf};
 
 #[derive(Deserialize, Debug)]
 pub struct Configuration {
     batch_size: BatchSize,
     flush_interval: FlushInterval,
-    include_attributes: bool,
     #[serde(deserialize_with = "deserialize_entity_set")]
     exclude_entities: HashSet<String>,
-    #[serde(deserialize_with = "deserialize_entity_map")]
-    throttle_entities: HashMap<String, f64>,
     ha: Ha,
     clickhouse: Clickhouse,
 }
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(try_from = "u32")]
-struct FlushInterval(u32);
+#[serde(try_from = "u64")]
+struct FlushInterval(u64);
 
 #[derive(Clone, Debug, Deserialize)]
 #[serde(try_from = "u16")]
 struct Port(u16);
 
 #[derive(Clone, Debug, Deserialize)]
-#[serde(try_from = "u32")]
-struct BatchSize(u32);
+#[serde(try_from = "u64")]
+struct BatchSize(u64);
+
 
 #[derive(Deserialize, Debug)]
 struct Ha {
@@ -89,11 +84,17 @@ impl Configuration {
     pub fn clickhouse_table(&self) -> String {
         self.clickhouse.table.clone()
     }
+    pub fn batch_size(&self) -> u64 {
+        self.batch_size.0.clone()
+    }
+    pub fn flush_interval(&self) -> u64 {
+        self.flush_interval.0.clone()
+    }
 }
 
-impl TryFrom<u32> for FlushInterval {
+impl TryFrom<u64> for FlushInterval {
     type Error = String;
-    fn try_from(v: u32) -> Result<Self, Self::Error> {
+    fn try_from(v: u64) -> Result<Self, Self::Error> {
         if v >= 1 {
             Ok(FlushInterval(v))
         } else {
@@ -102,9 +103,9 @@ impl TryFrom<u32> for FlushInterval {
     }
 }
 
-impl TryFrom<u32> for BatchSize {
+impl TryFrom<u64> for BatchSize {
     type Error = String;
-    fn try_from(v: u32) -> Result<Self, Self::Error> {
+    fn try_from(v: u64) -> Result<Self, Self::Error> {
         if v >= 1 {
             Ok(BatchSize(v))
         } else {
@@ -124,40 +125,6 @@ impl TryFrom<u16> for Port {
             ))
         }
     }
-}
-
-fn deserialize_entity_map<'de, D>(deserializer: D) -> Result<HashMap<String, f64>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    struct EntityMapVisitor;
-
-    impl<'de> serde::de::Visitor<'de> for EntityMapVisitor {
-        type Value = HashMap<String, f64>;
-
-        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("a semicolon-separated string or a list of entity ids and their values. Ex: 'sensor.nordpool=3600; sensor.y=abc'")
-        }
-
-        fn visit_str<E: serde::de::Error>(self, v: &str) -> Result<Self::Value, E> {
-            Ok(clean_entity_map(v.split(';')))
-        }
-
-        fn visit_map<A: serde::de::MapAccess<'de>>(
-            self,
-            mut map: A,
-        ) -> Result<Self::Value, A::Error> {
-            let mut set = HashMap::new();
-            while let Some((id, secs)) = map.next_entry::<String, f64>()? {
-                set.insert(id, secs);
-            }
-            Ok(set)
-        }
-    }
-
-    // deserialize_any: lets the data decide which visit_* method runs,
-    // instead of us declaring one input shape up front.
-    deserializer.deserialize_any(EntityMapVisitor)
 }
 
 // serde can hand us the exclude list in two shapes: a comma-separated
@@ -199,18 +166,6 @@ where
     deserializer.deserialize_any(EntitySetVisitor)
 }
 
-fn parse_throttle_entry(entry: &str) -> Option<(String, f64)> {
-    let (id, secs) = entry.split_once("=")?;
-    let id = id.trim();
-    let secs = secs.trim().parse().ok()?;
-
-    (!id.is_empty()).then_some((id.to_string(), secs))
-}
-fn clean_entity_map<S: AsRef<str>>(items: impl Iterator<Item = S>) -> HashMap<String, f64> {
-    items
-        .filter_map(|s| parse_throttle_entry(s.as_ref()))
-        .collect()
-}
 fn clean_entity_ids<S: AsRef<str>>(items: impl Iterator<Item = S>) -> HashSet<String> {
     items
         .map(|s| s.as_ref().trim().to_string())
@@ -241,9 +196,7 @@ mod test {
         "CLICKHOUSE__TABLE",
         "BATCH_SIZE",
         "FLUSH_INTERVAL",
-        "INCLUDE_ATTRIBUTES",
         "EXCLUDE_ENTITIES",
-        "THROTTLE_ENTITIES",
         "CONFIG_DIR",
     ];
 
@@ -301,13 +254,9 @@ mod test {
         assert_eq!(config.clickhouse.database, "homeassistant");
         assert_eq!(config.clickhouse.table, "states");
         assert_eq!(config.ha.ws_url, "ws://supervisor/core/websocket");
-        assert!(config.include_attributes);
         // TOML excludes survive the seq path of the deserializer.
         assert!(config.exclude_entities.contains("sensor.sun"));
         assert!(config.exclude_entities.contains("home.user"));
-        // TOML inline table supplies the throttle map directly.
-        assert_eq!(config.throttle_entities.get("sensor.sun"), Some(&1.1));
-        assert_eq!(config.throttle_entities.len(), 1);
     }
 
     #[test]
@@ -413,39 +362,6 @@ mod test {
     }
 
     #[test]
-    fn test_throttle_entities() {
-        // ── 6. THROTTLE_ENTITIES: "entity=seconds;..." with garbage entries
-        // silently skipped (ingestor.py:60-69, Python's `except ValueError: pass`)
-        /*set_env(&[
-            ("CLICKHOUSE__HOST", "ch"),
-            ("HA__SUPERVISOR_TOKEN", "tok"),
-            (
-                "THROTTLE_ENTITIES",
-                " sensor.nordpool=3600 ; junk ; sensor.y=abc ;",
-            ),
-        ]);*/
-        let mock = config::Config::try_from(&serde_json::json!({
-            "ha": { "supervisor_token": "tok" },
-            "throttle_entities": " sensor.nordpool=3600 ; junk ; sensor.y=abc ;",
-            "clickhouse": {
-                "host": "ch",
-            },
-        }))
-        .expect("mock source builds");
-        let config =
-            Configuration::from_source(mock).expect("accepts throttle map from env string");
-        assert_eq!(
-            config.throttle_entities.get("sensor.nordpool"),
-            Some(&3600.0)
-        );
-        assert_eq!(
-            config.throttle_entities.len(),
-            1,
-            "'junk' (no '=') and 'sensor.y=abc' (unparseable) must be skipped"
-        );
-    }
-
-    #[test]
     fn test_clickhouse_url() {
         set_env(&[("HA__SUPERVISOR_TOKEN", "tok")]);
         let mock = config::Config::try_from(&serde_json::json!({
@@ -453,7 +369,7 @@ mod test {
         }))
         .expect("config builder shouldn't fail.");
         let config =
-            Configuration::from_source(mock).expect("accepts throttle map from env string");
+            Configuration::from_source(mock).expect("config with defaults should load");
 
         assert_eq!(config.clickhouse_url(), "http://localhost:8124");
     }

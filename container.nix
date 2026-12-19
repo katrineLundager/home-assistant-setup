@@ -302,11 +302,11 @@ in
         }
         {
           sensor = {
-            # Nordpool spot price from the latest throttled ClickHouse row.
-            # The ingestor throttles nordpool to one row per hour (see
-            # THROTTLE_ENTITIES); every stored row still carries the full
-            # today/tomorrow price arrays, so we read them from that row's
-            # attributes JSON. The last_updated <= now() guard keeps the
+            # Nordpool spot price from the latest ClickHouse row. Nordpool is
+            # NOT throttled (THROTTLE_ENTITIES is empty): it is on the 15-min
+            # DK1 market, so every stored row carries the full
+            # today/tomorrow price arrays, and we read them from the latest
+            # row's attributes JSON. The last_updated <= now() guard keeps the
             # query on strictly historical rows.
             # raw_today/raw_tomorrow arrive as JSON-encoded strings; the
             # dashboard data_generator does JSON.parse() on them.
