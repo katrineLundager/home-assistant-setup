@@ -1,19 +1,18 @@
 mod clickhouse;
 mod config;
+mod ha;
 mod row;
-
 use crate::clickhouse::{ClickhouseClient, Row};
 use crate::config::Configuration;
+use crate::ha::run;
 use tracing::{error, info};
-
-use chrono::Local;
-use tokio::sync::mpsc::Receiver;
 use tracing_subscriber::EnvFilter;
 
 #[tokio::main]
 async fn main() {
     tracing_subscriber::fmt()
-        .with_env_filter(EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
+        .with_env_filter(
+            EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info")),
         )
         .init();
     let config = Configuration::from_env().unwrap();
@@ -29,31 +28,32 @@ async fn main() {
         }
     }
 
-    // Test:
-    let rx = row_generator().await;
+    let (tx, rx) = tokio::sync::mpsc::channel::<Row>(100);
 
-    match client.insert(rx).await {
-        Ok(_) => info!("Successfull insertion. Closing down."),
-        Err(e) => error!("Could not insert: {e}"),
-    }
-}
-
-async fn row_generator() -> Receiver<Row> {
-    let (tx, rx) = tokio::sync::mpsc::channel::<Row>(5);
-
-    tokio::spawn(async move {
-        for i in 0..3 {
-            tx.send(Row {
-                state: format!("hej_{i}").to_string(),
-                state_float: None,
-                entity_id: "med".to_string(),
-                last_changed: Local::now().with_timezone(&chrono::Utc),
-                last_updated: Local::now().with_timezone(&chrono::Utc),
-                attributes: String::new(),
-            })
-            .await
-            .unwrap();
+    let insert_handle = tokio::spawn(async move {
+        if let Err(e) = client.insert(rx).await {
+            error!("Insert task died: {e}");
         }
     });
-    rx
+
+    loop {
+        match run(
+            &config.ws_url(),
+            &config.ha_supervisor_token(),
+            &config.excluded_entities(),
+            &tx,
+        )
+        .await
+        {
+            Ok(()) => info!("All done. Closing down"),
+            Err(e) => {
+                error!("The runner received an error: {e}");
+                break;
+            }
+        }
+    }
+
+    if let Err(e) = insert_handle.await {
+        error!("Insert task panicked: {e}");
+    }
 }

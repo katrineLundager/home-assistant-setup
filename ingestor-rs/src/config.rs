@@ -28,7 +28,7 @@ struct BatchSize(u64);
 
 #[derive(Deserialize, Debug)]
 struct Ha {
-    supervisor_token: String,
+    supervisor_token: SecretString,
     ws_url: String,
 }
 
@@ -85,10 +85,19 @@ impl Configuration {
         self.clickhouse.table.clone()
     }
     pub fn batch_size(&self) -> u64 {
-        self.batch_size.0.clone()
+        self.batch_size.0
     }
     pub fn flush_interval(&self) -> u64 {
-        self.flush_interval.0.clone()
+        self.flush_interval.0
+    }
+    pub fn ws_url(&self) -> String {
+        self.ha.ws_url.clone()
+    }
+    pub fn ha_supervisor_token(&self) -> SecretString {
+        self.ha.supervisor_token.clone()
+    }
+    pub fn excluded_entities(&self) -> HashSet<String> {
+        self.exclude_entities.clone()
     }
 }
 
