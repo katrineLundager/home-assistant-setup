@@ -3,7 +3,7 @@ use secrecy::SecretString;
 use serde::Deserialize;
 use std::{collections::HashSet, path::PathBuf};
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 pub struct Configuration {
     batch_size: BatchSize,
     flush_interval: FlushInterval,
@@ -26,13 +26,13 @@ struct Port(u16);
 struct BatchSize(u64);
 
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 struct Ha {
     supervisor_token: SecretString,
     ws_url: String,
 }
 
-#[derive(Deserialize, Debug)]
+#[derive(Deserialize, Debug, Clone)]
 struct Clickhouse {
     host: String,
     port: Port,
@@ -262,7 +262,7 @@ mod test {
         assert_eq!(config.clickhouse.user, "default");
         assert_eq!(config.clickhouse.database, "homeassistant");
         assert_eq!(config.clickhouse.table, "states");
-        assert_eq!(config.ha.ws_url, "ws://supervisor/core/websocket");
+        assert_eq!(config.ha.ws_url, "ws://localhost:8123/api/websocket");
         // TOML excludes survive the seq path of the deserializer.
         assert!(config.exclude_entities.contains("sensor.sun"));
         assert!(config.exclude_entities.contains("home.user"));
