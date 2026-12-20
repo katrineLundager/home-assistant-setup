@@ -8,6 +8,7 @@ use crate::ha::run;
 use std::time::Duration;
 use tracing::{error, info, warn};
 use tracing_subscriber::EnvFilter;
+use tokio::sync::mpsc::Receiver;
 
 #[tokio::main]
 async fn main() {
@@ -33,11 +34,46 @@ async fn main() {
         }
     }
 
-    let (mut tx, mut rx) = tokio::sync::mpsc::channel::<Row>(100);
+    let (mut tx, rx) = tokio::sync::mpsc::channel::<Row>(100);
+    spawn_insert_task(config.clone(), rx);
 
-    let mut insert_task_pause = Duration::from_secs(1);
-    let cfg = config.clone();
+    let mut reconnect_pause = Duration::from_secs(1);
+    loop {
+        match run(
+            &config.ws_url(),
+            &config.ha_supervisor_token(),
+            &config.excluded_entities(),
+            &tx,
+        )
+        .await
+        {
+            Ok(()) => {
+                info!("Home assistant WS closed cleanly. Reconnecting:");
+                reconnect_pause = Duration::from_secs(1);
+            }
+            Err(ha::HaError::MpscSendError(_)) => {
+                // This error is caused by  the clickhouse task panicing thereby dropping the rx/tx mpsc, but without being caught by the Err arm in spawn_insert_task, so we restart it here
+                warn!("The insert task is gone. Restarting the insert task and the WS task in {reconnect_pause:?}.");
+                let (new_tx, rx) = tokio::sync::mpsc::channel::<Row>(100);
+                tx = new_tx;
+                spawn_insert_task(config.clone(), rx);
+                tokio::time::sleep(reconnect_pause).await;
+                reconnect_pause = (reconnect_pause * 2).min(Duration::from_secs(30));
+            }
+            Err(e) => {
+                error!(
+                    "The HA runner experienced an error, but will attempt to restart in {reconnect_pause:?}: {e}"
+                );
+                tokio::time::sleep(reconnect_pause).await;
+                reconnect_pause = (reconnect_pause * 2).min(Duration::from_secs(30));
+            }
+        }
+    }
+}
+
+fn spawn_insert_task(cfg: Configuration, mut rx: Receiver<Row>) {
     tokio::spawn(async move {
+        let mut insert_task_pause = Duration::from_secs(1);
         loop {
             let started = std::time::Instant::now();
             match ClickhouseClient::new(&cfg).insert(&mut rx).await {
@@ -56,42 +92,4 @@ async fn main() {
             }
         }
     });
-
-    let mut reconnect_pause = Duration::from_secs(1);
-    loop {
-        match run(
-            &config.ws_url(),
-            &config.ha_supervisor_token(),
-            &config.excluded_entities(),
-            &tx,
-        )
-        .await
-        {
-            Ok(()) => {
-                info!("Home assistant WS closed cleanly. Reconnecting:");
-                reconnect_pause = Duration::from_secs(1);
-            }
-            Err(ha::HaError::MpscSendError(_)) => {
-                // This error is caused by  the clickhouse task being done thereby dropping the rx/tx mpsc, so we restart it here
-                warn!("The insert task is gone. Restarting the insert task and the WS task in {reconnect_pause:?}.");
-                let (new_tx, mut rx) = tokio::sync::mpsc::channel::<Row>(100);
-
-                tx = new_tx;
-                let cfg = config.clone();
-                tokio::spawn(async move {
-                    while let Err(e) = ClickhouseClient::new(&cfg).insert(&mut rx).await {
-                        error!("Insert task died. Starting up in 1s: {e}");
-                        tokio::time::sleep(Duration::from_secs(1)).await;
-                    }
-                });
-            }
-            Err(e) => {
-                error!(
-                    "The HA runner experienced an error, but will attempt to restart in {reconnect_pause:?}: {e}"
-                );
-                tokio::time::sleep(reconnect_pause).await;
-                reconnect_pause = (reconnect_pause * 2).min(Duration::from_secs(30));
-            }
-        }
-    }
 }

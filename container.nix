@@ -9,12 +9,13 @@
 { pkgs, lib, ... }:
 
 let
-  ingestor = pkgs.callPackage ./clickhouse-ingestor.nix { };
+  ingestor = pkgs.callPackage ./clickhouse-ingestor-rs.nix { };
   # Sources WRITER_PASSWORD at start time from the shared secrets env so the
   # password never lands in the world-readable Nix store.
   ingestorStart = pkgs.writeShellScript "clickhouse-ingestor-start" ''
     . /run/secrets/clickhouse-passwords.env
-    export CLICKHOUSE_PASSWORD="''${WRITER_PASSWORD:?WRITER_PASSWORD is not set in /run/secrets/clickhouse-passwords.env}"
+    export CLICKHOUSE__PASSWORD="''${WRITER_PASSWORD:?WRITER_PASSWORD is not set in /run/secrets/clickhouse-passwords.env}"
+    export RUST_LOG=info
     exec ${ingestor}/bin/clickhouse-ingestor
   '';
 in
@@ -1131,28 +1132,20 @@ in
 
     environment = {
       # HA WebSocket inside the container
-      HA_WS_URL = "ws://localhost:8123/api/websocket";
+      HA__WS_URL = "ws://localhost:8123/api/websocket";
       # External ClickHouse in databaseContainer (192.168.1.194), HTTP port.
-      CLICKHOUSE_HOST = "192.168.1.194";
-      CLICKHOUSE_PORT = "8123";
-      CLICKHOUSE_USER = "writer";
-      # CLICKHOUSE_PASSWORD comes from WRITER_PASSWORD in
+      CLICKHOUSE__HOST = "192.168.1.194";
+      CLICKHOUSE__PORT = "8123";
+      CLICKHOUSE__USER = "writer";
+      # CLICKHOUSE__PASSWORD comes from WRITER_PASSWORD in
       # /run/secrets/clickhouse-passwords.env via the ExecStart wrapper.
       # The writer user is created by the database container's
       # clickhouse-set-passwords service (CREATE/INSERT on homeassistant.*).
-      CLICKHOUSE_DATABASE = "homeassistant";
-      CLICKHOUSE_TABLE = "states";
+      CLICKHOUSE__DATABASE = "homeassistant";
+      CLICKHOUSE__TABLE = "states";
       # Tuning
       BATCH_SIZE = "500";
       FLUSH_INTERVAL = "5";
-      INCLUDE_ATTRIBUTES = "true";
-      # EXCLUDE_ENTITIES = "sensor.bad_entity,switch.noisy";
-      # No per-entity throttling: nordpool is on the 15-min DK1 market, so
-      # its state (the current price) changes once per 15-min slot and the
-      # sensor fires ~96 times/day naturally — every slot's price is stored
-      # with its full raw_today/raw_tomorrow attribute arrays.
-      # Format: entity_id=min_seconds;...
-      THROTTLE_ENTITIES = "";
     };
   };
 }

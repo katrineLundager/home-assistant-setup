@@ -58,9 +58,7 @@ impl Configuration {
         extra: impl config::Source + Send + Sync + 'static,
     ) -> Result<Configuration, ConfigError> {
         config::Config::builder()
-            .add_source(config::File::with_name(
-                &config_path("default_configuration.toml").to_string_lossy(),
-            ))
+            .add_source(config::File::from_str(include_str!("../config/default_configuration.toml"), config::FileFormat::Toml))
             .add_source(extra)
             .build()?
             .try_deserialize()
