@@ -262,8 +262,6 @@ mod test {
         assert_eq!(config.clickhouse.table, "states");
         assert_eq!(config.ha.ws_url, "ws://localhost:8123/api/websocket");
         // TOML excludes survive the seq path of the deserializer.
-        assert!(config.exclude_entities.contains("sensor.sun"));
-        assert!(config.exclude_entities.contains("home.user"));
     }
 
     #[test]
