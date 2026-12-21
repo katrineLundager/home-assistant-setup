@@ -14,7 +14,9 @@ let
   # password never lands in the world-readable Nix store.
   ingestorStart = pkgs.writeShellScript "clickhouse-ingestor-start" ''
     . /run/secrets/clickhouse-passwords.env
+    . /run/secrets/clickhouse-ingestor.env
     export CLICKHOUSE__PASSWORD="''${WRITER_PASSWORD:?WRITER_PASSWORD is not set in /run/secrets/clickhouse-passwords.env}"
+    export HA__SUPERVISOR_TOKEN="''${SUPERVISOR_TOKEN:?SUPERVISOR_TOKEN is not set in /run/secrets/clickhouse-ingestor.env}"
     export RUST_LOG=info
     exec ${ingestor}/bin/clickhouse-ingestor
   '';
