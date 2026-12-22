@@ -24,7 +24,10 @@ in
 {
   system.stateVersion = "26.05";
 
-  networking.firewall.allowedTCPPorts = [ 8123 ];
+  # The container shares the host's network namespace, so HA binds the
+  # host's interfaces directly; the host firewall (configuration.nix) is
+  # what governs LAN access. This list only mirrors HA's own port.
+  networking.firewall.allowedTCPPorts = [ 8126 ];
 
   # DNS fix, take two. networking.nameservers alone does NOT work here:
   # NixOS submits those nameservers to resolvconf via
@@ -88,6 +91,12 @@ in
 
     config = {
       default_config = { };
+
+      # The container shares the host's network namespace (nspawn without
+      # privateNetwork), and the databaseContainer's ClickHouse already binds
+      # 8123 there. HA must therefore listen on a different port; it is
+      # reachable directly at http://<server>:8126 (no port forwarding needed).
+      server_port = 8126;
 
       # Pulls a 14-day daily consumption aggregation out of ClickHouse and
       # exposes it as sensor.clickhouse_daily_consumption with `day` and
@@ -1033,76 +1042,12 @@ in
   };
 
   # ── ClickHouse ──────────────────────────────────────────────────
-  # HTTP port is 8124 (not 8123) to avoid conflict with HA inside the container.
-  # Stays bound to 127.0.0.1: the command_line sensor below queries it over
-  # localhost, so ClickHouse is never exposed to the LAN.
-  services.clickhouse = {
-    enable = true;
-    serverConfig = {
-      http_port = 8124;
-      tcp_port = 9000;
-      listen_host = "127.0.0.1";
-    };
-
-    # Read-only user used by the command_line sensor below. It is passwordless,
-    # but the server only listens on 127.0.0.1 and `lovelace` can only SELECT,
-    # as a least-privilege precaution. ClickHouse 26.x requires every
-    # config-defined user to declare an authentication type, hence `no_password`.
-    usersConfig = {
-      profiles.readonly.readonly = 1;
-      users.lovelace.profile = "readonly";
-      users.lovelace.no_password = "";
-      users.default.networks.ip = "127.0.0.1";
-
-    };
-  };
-
-  # Create the read-only `reader` user. The `default` user's password is NOT
-  # set here: it is defined in the stock users.xml, and config-managed users
-  # cannot be modified via SQL. Its password comes from the bind-mounted
-  # /etc/clickhouse-server/users.d/50-runtime-passwords.yaml instead, so this
-  # oneshot authenticates as `default` with DEFAULT_PASSWORD from the start.
-  systemd.services.clickhouse-set-passwords = {
-    description = "Set ClickHouse user paswords from /run/Secrets";
-    after = [ "clickhouse.service" ];
-    wantedBy = [ "multi-user.target" ];
-    serviceConfig = {
-      Type = "oneshot";
-      RemainAfterExit = true;
-    };
-    script = ''
-      . /run/secrets/clickhouse-passwords.env
-      # clickhouse-client is not on the unit's PATH; use the store path directly.
-      CH="${pkgs.clickhouse}/bin/clickhouse-client"
-
-      for i in $(seq 1 30); do
-        "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query "SELECT 1" 2>/dev/null && break
-        sleep 1
-      done
-      "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query "SELECT 1" || { echo "ClickHouse not ready"; exit 1; }
-
-      "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query \
-        "CREATE USER IF NOT EXISTS reader IDENTIFIED WITH scram_sha256_password BY '""$READER_PASSWORD""'"
-      "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query \
-        "ALTER USER reader IDENTIFIED WITH scram_sha256_password BY '""$READER_PASSWORD""'"
-      "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query "GRANT SELECT ON *.* TO reader"
-      echo "Reader user created/updated"
-
-      # Writer user for the clickhouse-ingestor. The ingestor creates the
-      # homeassistant database and states table itself, so writer needs
-      # CREATE and INSERT on that database.
-      "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query \
-        "CREATE USER IF NOT EXISTS writer IDENTIFIED WITH scram_sha256_password BY '""$WRITER_PASSWORD""'"
-      "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query \
-        "ALTER USER writer IDENTIFIED WITH scram_sha256_password BY '""$WRITER_PASSWORD""'"
-      "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query \
-        "CREATE DATABASE IF NOT EXISTS homeassistant"
-      "$CH" --host 127.0.0.1 --password "$DEFAULT_PASSWORD" --query \
-        "GRANT CREATE, INSERT ON homeassistant.* TO writer"
-      echo "Writer user created/updated"
-
-    '';
-  };
+  # ClickHouse itself runs in the separate databaseContainer, which shares
+  # this host's network namespace (nspawn without privateNetwork), so it is
+  # reachable over loopback: HTTP 127.0.0.1:8123, native 127.0.0.1:9000.
+  # This container only runs HA, the ingestor and the command_line sensors,
+  # all of which talk to ClickHouse that way. The reader/writer users are
+  # created by the databaseContainer's clickhouse-set-passwords service.
 
   # Render the remote-station reader password into a file the `hass` user
   # can read. The bind-mounted /run/secrets/clickhouse-passwords.env stays
@@ -1136,7 +1081,6 @@ in
     after = [
       "network.target"
       "home-assistant.service"
-      "clickhouse.service"
     ];
 
     serviceConfig = {
@@ -1147,16 +1091,17 @@ in
     };
 
     environment = {
-      # HA WebSocket inside the container
-      HA__WS_URL = "ws://localhost:8123/api/websocket";
-      # Local ClickHouse in this container, HTTP port (8124, since 8123 is HA).
+      # HA WebSocket — same network namespace, HA's port (see server_port above)
+      HA__WS_URL = "ws://localhost:8126/api/websocket";
+      # ClickHouse in the databaseContainer — same host network namespace,
+      # so loopback reaches it directly (HTTP port).
       CLICKHOUSE__HOST = "127.0.0.1";
-      CLICKHOUSE__PORT = "8124";
+      CLICKHOUSE__PORT = "8123";
       CLICKHOUSE__USER = "writer";
       # CLICKHOUSE__PASSWORD comes from WRITER_PASSWORD in
       # /run/secrets/clickhouse-passwords.env via the ExecStart wrapper.
-      # The writer user is created by the clickhouse-set-passwords service
-      # below (CREATE/INSERT on homeassistant.*).
+      # The writer user is created by the databaseContainer's
+      # clickhouse-set-passwords service (CREATE/INSERT on homeassistant.*).
       CLICKHOUSE__DATABASE = "homeassistant";
       CLICKHOUSE__TABLE = "states";
       # Tuning
