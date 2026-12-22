@@ -96,7 +96,9 @@ in
       # privateNetwork), and the databaseContainer's ClickHouse already binds
       # 8123 there. HA must therefore listen on a different port; it is
       # reachable directly at http://<server>:8126 (no port forwarding needed).
-      server_port = 8126;
+      # NOTE: the port is an option of the `http` integration — a top-level
+      # `server_port` key is not valid HA configuration and is ignored.
+      http.server_port = 8126;
 
       # Pulls a 14-day daily consumption aggregation out of ClickHouse and
       # exposes it as sensor.clickhouse_daily_consumption with `day` and
@@ -1091,7 +1093,7 @@ in
     };
 
     environment = {
-      # HA WebSocket — same network namespace, HA's port (see server_port above)
+      # HA WebSocket — same network namespace, HA's port (see http.server_port above)
       HA__WS_URL = "ws://localhost:8126/api/websocket";
       # ClickHouse in the databaseContainer — same host network namespace,
       # so loopback reaches it directly (HTTP port).
