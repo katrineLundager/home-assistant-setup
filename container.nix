@@ -1109,6 +1109,16 @@ in
       # Tuning
       BATCH_SIZE = "500";
       FLUSH_INTERVAL = "5";
+      # The command_line sensors below are derived data: each one is
+      # recomputed from the raw entities on every scan, and their array
+      # attributes are huge (up to ~55 KiB per state, a new state every
+      # scan_interval). Re-ingesting them fed ~11 GiB of attribute JSON
+      # back into the table within a month — 48% of all rows — while the
+      # queries only ever read the raw entities. Exclude the whole group;
+      # none of the command_line queries reads another clickhouse_* entity
+      # (sensor.clickhouse_main_consumption_nrgi, referenced by the
+      # consumption queries, has never produced a row).
+      EXCLUDE_ENTITIES = "sensor.clickhouse_car_consumption,sensor.clickhouse_car_energy,sensor.clickhouse_daily_car_energy,sensor.clickhouse_daily_consumption_from_house,sensor.clickhouse_daily_consumption_from_nrgi,sensor.clickhouse_daily_generation_from_solarnet,sensor.clickhouse_daily_money,sensor.clickhouse_daily_motorcycle_energy,sensor.clickhouse_daily_savings_from_solar,sensor.clickhouse_hourly_consumption_from_nrgi,sensor.clickhouse_hourly_generation_from_solarnet,sensor.clickhouse_hourly_money,sensor.clickhouse_lux_0xfd01,sensor.clickhouse_monthly_consumption_from_nrgi,sensor.clickhouse_motorcycle_consumption,sensor.clickhouse_motorcycle_energy,sensor.clickhouse_nordpool_history,sensor.clickhouse_nordpool_price,sensor.clickhouse_rain_0xfd01,sensor.clickhouse_sun_elevation,sensor.clickhouse_temperature,sensor.clickhouse_temperature_0xfd01,sensor.clickhouse_todays_generation_from_solarnet";
     };
   };
 }
